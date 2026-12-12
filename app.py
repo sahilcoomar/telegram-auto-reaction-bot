@@ -6,6 +6,7 @@ import requests
 from flask import Flask, request, jsonify
 
 app = Flask(__name__)
+logging.basicConfig(level=logging.INFO)
 
 TOKEN = os.environ["BOT_TOKEN"]
 SECRET = os.environ["WEBHOOK_SECRET"]
@@ -14,117 +15,73 @@ WEBHOOK_URL = os.environ["RENDER_EXTERNAL_URL"].rstrip("/") + "/webhook"
 API = f"https://api.telegram.org/bot{TOKEN}"
 
 EMOJIS = [
-    "❤️", "🔥", "😍", "🥰", "😘",
-    "👍", "👏", "😁", "😂", "🤣",
-    "😎", "🤩", "🥳", "💯", "✨",
-    "🎉", "🙏", "💖", "💕", "🌹",
-    "⚡", "💥", "🚀", "🌟", "😊",
-    "😇", "🤗", "🙌", "💪", "🫶"
+    "👍", "❤️", "🔥", "🥰", "👏",
+    "😁", "🤔", "🤯", "😱", "🎉",
+    "🤩", "🙏", "👌", "🕊", "💯",
+    "🤣", "😍", "⚡", "💔", "😢",
+    "💋", "😘", "🌚", "🍓", "🏆",
+    "💩", "🤡", "👻", "🐳", "❤️‍🔥"
 ]
 
-logging.basicConfig(level=logging.INFO)
-logger = logging.getLogger(__name__)
-
-
-def telegram_api(method, data):
-    r = requests.post(
-        f"{API}/{method}",
-        json=data,
-        timeout=20
-    )
-    r.raise_for_status()
-
-    result = r.json()
-
-    if not result.get("ok"):
-        raise RuntimeError(str(result))
-
-    return result
-
+def telegram_request(method, data):
+    try:
+        r = requests.post(
+            f"{API}/{method}",
+            json=data,
+            timeout=15
+        )
+        result = r.json()
+        logging.info("%s: %s", method, result)
+        return result
+    except Exception:
+        logging.exception("Telegram API error")
+        return {}
 
 def setup_webhook():
-    result = telegram_api(
-        "setWebhook",
-        {
-            "url": WEBHOOK_URL,
-            "secret_token": SECRET,
-            "allowed_updates": ["message", "channel_post"]
-        }
-    )
+    telegram_request("setWebhook", {
+        "url": WEBHOOK_URL,
+        "secret_token": SECRET,
+        "allowed_updates": ["message", "channel_post"]
+    })
 
-    logger.info("Webhook successfully configured")
-
-
-@app.route("/", methods=["GET"])
+@app.route("/")
 def home():
-    return "Telegram Auto Reaction Bot is LIVE! ❤️"
-
+    return "Bot is running!"
 
 @app.route("/webhook", methods=["POST"])
 def webhook():
+    if request.headers.get("X-Telegram-Bot-Api-Secret-Token") != SECRET:
+        return jsonify({"ok": False}), 403
 
-    if request.headers.get(
-        "X-Telegram-Bot-Api-Secret-Token"
-    ) != SECRET:
-        return jsonify({"error": "Unauthorized"}), 403
+    update = request.json or {}
 
-    update = request.get_json(silent=True) or {}
+    post = update.get("channel_post") or update.get("message")
 
-    # START COMMAND
-    message = update.get("message")
+    if not post:
+        return jsonify({"ok": True})
 
-    if message:
-        text = message.get("text", "")
-        chat_id = message["chat"]["id"]
+    text = post.get("text", "")
 
-        if text.split()[0].split("@")[0].lower() == "/start" if text else False:
-            try:
-                telegram_api(
-                    "sendMessage",
-                    {
-                        "chat_id": chat_id,
-                        "text": (
-                            "👋 Hi! Bot Starting...\n\n"
-                            "✅ Your Auto Reaction Bot is Active!\n"
-                            "🔥 Random emoji reactions enabled.\n\n"
-                            "Send /start anytime to check the bot."
-                        )
-                    }
-                )
-                logger.info("Start message sent")
+    if text.startswith("/start"):
+        telegram_request("sendMessage", {
+            "chat_id": post["chat"]["id"],
+            "text": "Bot is active! 🔥"
+        })
+        return jsonify({"ok": True})
 
-            except Exception:
-                logger.exception("Start message failed")
+    chat_id = post["chat"]["id"]
+    message_id = post["message_id"]
 
-    # CHANNEL AUTO REACTION
-    post = update.get("channel_post")
+    selected = random.sample(EMOJIS, 11)
 
-    if post:
-        emoji = random.choice(EMOJIS)
+    for emoji in selected:
+        telegram_request("setMessageReaction", {
+            "chat_id": chat_id,
+            "message_id": message_id,
+            "reaction": [{"type": "emoji", "emoji": emoji}],
+            "is_big": False
+        })
 
-        try:
-            telegram_api(
-                "setMessageReaction",
-                {
-                    "chat_id": post["chat"]["id"],
-                    "message_id": post["message_id"],
-                    "reaction": [
-                        {"type": "emoji", "emoji": emoji}
-                    ]
-                }
-            )
-
-            logger.info("Random reaction added: %s", emoji)
-
-        except Exception:
-            logger.exception("Reaction failed")
-
-    return jsonify({"ok": True}), 200
-
-
-# STARTUP
-logger.info("Hi! Bot Starting...")
+    return jsonify({"ok": True})
 
 setup_webhook()
-
-logger.info("Bot is now READY! 🚀")
