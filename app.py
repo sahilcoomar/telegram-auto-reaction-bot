@@ -17,9 +17,29 @@ BASE_URL = os.environ.get("RENDER_EXTERNAL_URL", "").strip().rstrip("/")
 WEBHOOK_URL = f"{BASE_URL}/webhook" if BASE_URL else ""
 
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
-TEXT_MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash").strip()
-IMAGE_MODEL = os.environ.get("IMAGE_MODEL", "gemini-2.5-flash-image").strip()
-VIDEO_MODEL = os.environ.get("VIDEO_MODEL", "veo-2.0-generate-001").strip()
+
+ENV_TEXT_MODEL = os.environ.get("GEMINI_MODEL", "").strip()
+ENV_IMAGE_MODEL = os.environ.get("IMAGE_MODEL", "").strip()
+ENV_VIDEO_MODEL = os.environ.get("VIDEO_MODEL", "").strip()
+
+TEXT_MODELS = ([ENV_TEXT_MODEL] if ENV_TEXT_MODEL else []) + [
+    "gemini-3.5-flash-lite",
+    "gemini-3.5-flash",
+    "gemini-2.5-flash"
+]
+
+IMAGE_MODELS = ([ENV_IMAGE_MODEL] if ENV_IMAGE_MODEL else []) + [
+    "gemini-3.5-flash-image",
+    "gemini-2.5-flash-image",
+    "imagen-4.0-generate-001",
+    "imagen-3.0-generate-002"
+]
+
+VIDEO_MODELS = ([ENV_VIDEO_MODEL] if ENV_VIDEO_MODEL else []) + [
+    "veo-3.0-generate-001",
+    "veo-3.0-fast-generate-001",
+    "veo-2.0-generate-001"
+]
 
 SYSTEM_PROMPT = os.environ.get(
     "SYSTEM_PROMPT",
@@ -74,6 +94,14 @@ def google_ai_post(model, action, body, timeout=45):
     return last_status, last_data
 
 
+def is_model_unavailable(status, data):
+    err_msg = data.get("error", {}).get("message", "").lower()
+    return status == 404 or any(
+        phrase in err_msg
+        for phrase in ("no longer available", "not found", "not supported for")
+    )
+
+
 def send_safe_message(chat_id, text, reply_to_message_id=None):
     chunks = [text[i:i + 4000] for i in range(0, len(text), 4000)] or ["(Empty response)"]
     for idx, chunk in enumerate(chunks):
@@ -105,7 +133,12 @@ def ask_gemini(chat_id, user_text):
     }
 
     try:
-        status, data = google_ai_post(TEXT_MODEL, "generateContent", body, timeout=30)
+        status, data = 500, {}
+        for model in TEXT_MODELS:
+            status, data = google_ai_post(model, "generateContent", body, timeout=30)
+            if status == 200 or not is_model_unavailable(status, data):
+                break
+
         if status != 200:
             err = data.get("error", {}).get("message", "Unknown API error")
             return f"⚠️ AI Error: {err}"
@@ -137,37 +170,41 @@ def generate_and_send_image(chat_id, prompt, reply_to_id=None):
     telegram_request("sendChatAction", {"chat_id": chat_id, "action": "upload_photo"})
 
     try:
-        if IMAGE_MODEL.startswith("imagen"):
-            body = {
-                "instances": [{"prompt": prompt}],
-                "parameters": {"sampleCount": 1}
-            }
-            status, data = google_ai_post(IMAGE_MODEL, "predict", body, timeout=45)
-            if status != 200:
-                err = data.get("error", {}).get("message", "Image generation failed")
-                send_safe_message(chat_id, f"⚠️ Image Error: {err}", reply_to_id)
-                return
+        status, data = 500, {}
+        used_model = IMAGE_MODELS[0]
 
+        for model in IMAGE_MODELS:
+            used_model = model
+            if model.startswith("imagen"):
+                body = {
+                    "instances": [{"prompt": prompt}],
+                    "parameters": {"sampleCount": 1}
+                }
+                status, data = google_ai_post(model, "predict", body, timeout=45)
+            else:
+                body = {
+                    "contents": [{"parts": [{"text": prompt}]}],
+                    "generationConfig": {"responseModalities": ["IMAGE"]}
+                }
+                status, data = google_ai_post(model, "generateContent", body, timeout=45)
+
+            if status == 200 or not is_model_unavailable(status, data):
+                break
+
+        if status != 200:
+            err = data.get("error", {}).get("message", "Image generation failed")
+            send_safe_message(chat_id, f"⚠️ Image Error: {err}", reply_to_id)
+            return
+
+        img_bytes = None
+        mime_type = "image/png"
+
+        if used_model.startswith("imagen"):
             preds = data.get("predictions", [])
-            if not preds or not preds[0].get("bytesBase64Encoded"):
-                send_safe_message(chat_id, "⚠️ Image generate nahi ho payi.", reply_to_id)
-                return
-
-            img_bytes = base64.b64decode(preds[0]["bytesBase64Encoded"])
-            mime_type = preds[0].get("mimeType", "image/png")
+            if preds and preds[0].get("bytesBase64Encoded"):
+                img_bytes = base64.b64decode(preds[0]["bytesBase64Encoded"])
+                mime_type = preds[0].get("mimeType", "image/png")
         else:
-            body = {
-                "contents": [{"parts": [{"text": prompt}]}],
-                "generationConfig": {"responseModalities": ["IMAGE"]}
-            }
-            status, data = google_ai_post(IMAGE_MODEL, "generateContent", body, timeout=45)
-            if status != 200:
-                err = data.get("error", {}).get("message", "Image generation failed")
-                send_safe_message(chat_id, f"⚠️ Image Error: {err}", reply_to_id)
-                return
-
-            img_bytes = None
-            mime_type = "image/png"
             for cand in data.get("candidates", []):
                 for part in cand.get("content", {}).get("parts", []):
                     inline = part.get("inlineData") or part.get("inline_data")
@@ -178,9 +215,9 @@ def generate_and_send_image(chat_id, prompt, reply_to_id=None):
                 if img_bytes:
                     break
 
-            if not img_bytes:
-                send_safe_message(chat_id, "⚠️ Model ne image return nahi ki. Prompt change karke try karein.", reply_to_id)
-                return
+        if not img_bytes:
+            send_safe_message(chat_id, "⚠️ Model ne image return nahi ki. Prompt change karke try karein.", reply_to_id)
+            return
 
         ext = "jpg" if "jpeg" in mime_type or "jpg" in mime_type else "png"
         payload = {"chat_id": chat_id, "caption": f"🖼️ {prompt[:900]}"}
@@ -218,7 +255,12 @@ def generate_and_send_video(chat_id, prompt, reply_to_id=None):
     }
 
     try:
-        status, op_data = google_ai_post(VIDEO_MODEL, "predictLongRunning", body, timeout=30)
+        status, op_data = 500, {}
+        for model in VIDEO_MODELS:
+            status, op_data = google_ai_post(model, "predictLongRunning", body, timeout=30)
+            if status == 200 or not is_model_unavailable(status, op_data):
+                break
+
         if status != 200:
             err = op_data.get("error", {}).get("message", "Video start failed")
             send_safe_message(chat_id, f"⚠️ Video Error: {err}", reply_to_id)
