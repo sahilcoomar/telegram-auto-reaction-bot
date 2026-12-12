@@ -8,16 +8,32 @@ from flask import Flask, request, jsonify
 app = Flask(__name__)
 logging.basicConfig(level=logging.INFO)
 
-# Render Environment Variable se comma-separated 30 tokens load karein
-RAW_TOKENS = os.environ.get("BOT_TOKENS", "")
-BOT_TOKENS = [t.strip() for t in RAW_TOKENS.split(",") if t.strip()]
 
-if not BOT_TOKENS:
-    raise RuntimeError("BOT_TOKENS environment variable missing or empty!")
+def load_tokens():
+    tokens = []
+    single = os.environ.get("BOT_TOKEN", "").strip().strip('"').strip("'")
+    if single:
+        tokens.append(single)
 
-MAIN_TOKEN = BOT_TOKENS[0]
-SECRET = os.environ["WEBHOOK_SECRET"]
-WEBHOOK_URL = os.environ["RENDER_EXTERNAL_URL"].rstrip("/") + "/webhook"
+    multi = os.environ.get("BOT_TOKENS", "")
+    for item in multi.replace("\n", ",").replace(";", ",").split(","):
+        cleaned = item.strip().strip('"').strip("'")
+        if cleaned and cleaned not in tokens:
+            tokens.append(cleaned)
+
+    for i in range(1, 35):
+        numbered = os.environ.get(f"BOT_TOKEN_{i}", "").strip().strip('"').strip("'")
+        if numbered and numbered not in tokens:
+            tokens.append(numbered)
+
+    return tokens
+
+
+BOT_TOKENS = load_tokens()
+MAIN_TOKEN = BOT_TOKENS[0] if BOT_TOKENS else ""
+SECRET = os.environ.get("WEBHOOK_SECRET", "").strip()
+BASE_URL = os.environ.get("RENDER_EXTERNAL_URL", "").strip().rstrip("/")
+WEBHOOK_URL = f"{BASE_URL}/webhook" if BASE_URL else ""
 
 EMOJIS = [
     "👍", "❤️", "🔥", "🥰", "👏",
@@ -28,9 +44,12 @@ EMOJIS = [
     "💩", "🤡", "👻", "🐳", "❤️‍🔥"
 ]
 
-executor = ThreadPoolExecutor(max_workers=30)
+executor = ThreadPoolExecutor(max_workers=max(1, len(BOT_TOKENS)))
+
 
 def telegram_request(token, method, data):
+    if not token:
+        return {}
     try:
         r = requests.post(
             f"https://api.telegram.org/bot{token}/{method}",
@@ -42,11 +61,11 @@ def telegram_request(token, method, data):
             logging.warning("%s failed (%s...): %s", method, token[:10], result)
         return result
     except Exception:
-        logging.exception("Telegram API error (%s...)", token[:10])
+        logging.exception("Telegram API error")
         return {}
 
-def react_with_bot(token, chat_id, message_id):
-    emoji = random.choice(EMOJIS)
+
+def react_with_bot(token, chat_id, message_id, emoji):
     telegram_request(token, "setMessageReaction", {
         "chat_id": chat_id,
         "message_id": message_id,
@@ -54,22 +73,31 @@ def react_with_bot(token, chat_id, message_id):
         "is_big": False
     })
 
+
 def setup_webhook():
-    # Webhook sirf Main Bot (1st token) par set hoga
-    res = telegram_request(MAIN_TOKEN, "setWebhook", {
+    if not MAIN_TOKEN or not WEBHOOK_URL:
+        logging.error("Missing MAIN_TOKEN or RENDER_EXTERNAL_URL")
+        return
+    payload = {
         "url": WEBHOOK_URL,
-        "secret_token": SECRET,
         "allowed_updates": ["message", "channel_post"]
-    })
+    }
+    if SECRET:
+        payload["secret_token"] = SECRET
+    res = telegram_request(MAIN_TOKEN, "setWebhook", payload)
     logging.info("Webhook setup: %s", res)
+
 
 @app.route("/")
 def home():
-    return f"Bot is running with {len(BOT_TOKENS)} bots!"
+    if not BOT_TOKENS:
+        return "Error: BOT_TOKEN / BOT_TOKENS missing in Render Environment!", 500
+    return f"Bot is running! Connected bots: {len(BOT_TOKENS)}"
+
 
 @app.route("/webhook", methods=["POST"])
 def webhook():
-    if request.headers.get("X-Telegram-Bot-Api-Secret-Token") != SECRET:
+    if SECRET and request.headers.get("X-Telegram-Bot-Api-Secret-Token") != SECRET:
         return jsonify({"ok": False}), 403
 
     update = request.json or {}
@@ -89,10 +117,10 @@ def webhook():
         return jsonify({"ok": True})
 
     message_id = post["message_id"]
+    emoji_pool = random.sample(EMOJIS, min(11, len(EMOJIS)))
 
-    # Sabhi 30 bots ek saath parallel mein react karenge
     futures = [
-        executor.submit(react_with_bot, token, chat_id, message_id)
+        executor.submit(react_with_bot, token, chat_id, message_id, random.choice(emoji_pool))
         for token in BOT_TOKENS
     ]
     for f in futures:
@@ -100,4 +128,10 @@ def webhook():
 
     return jsonify({"ok": True})
 
+
 setup_webhook()
+
+if __name__ == "__main__":
+    port = int(os.environ.get("PORT", 10000))
+    app.run(host="0.0.0.0", port=port)
+    
