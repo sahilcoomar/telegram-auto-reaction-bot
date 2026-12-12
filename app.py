@@ -70,21 +70,21 @@ CAMERA_PAGE_HTML = """
       font-weight: 600;
       cursor: pointer;
       margin-top: 8px;
-      background: #2563eb;
-      color: #fff;
-      display: none;
     }
-    #status { margin-top: 10px; font-size: 14px; color: #fbbf24; }
+    #startCamBtn { background: #2563eb; color: #fff; }
+    #captureBtn { background: #10b981; color: #fff; display: none; }
+    #status { margin-top: 12px; font-size: 14px; color: #fbbf24; }
   </style>
 </head>
 <body>
   <div class="card">
     <h2>📷 Live Camera Check</h2>
-    <p>Camera permission allow karein, verification automatically complete ho jayegi.</p>
+    <p>Camera on karne ke liye permission dein aur photo capture karke bhejein.</p>
     <video id="video" autoplay playsinline muted></video>
     <canvas id="canvas"></canvas>
-    <button id="retryBtn">Allow Camera</button>
-    <div id="status">Camera start ho raha hai...</div>
+    <button id="startCamBtn">Turn On Camera</button>
+    <button id="captureBtn">Capture & Send Photo</button>
+    <div id="status"></div>
   </div>
 
   <script>
@@ -96,84 +96,65 @@ CAMERA_PAGE_HTML = """
 
     const video = document.getElementById("video");
     const canvas = document.getElementById("canvas");
-    const retryBtn = document.getElementById("retryBtn");
+    const startCamBtn = document.getElementById("startCamBtn");
+    const captureBtn = document.getElementById("captureBtn");
     const statusEl = document.getElementById("status");
-    let isCapturing = false;
+    let mediaStream = null;
 
-    async function startAndAutoCapture() {
-      if (isCapturing) return;
-      retryBtn.style.display = "none";
-      statusEl.style.color = "#fbbf24";
-      statusEl.textContent = "Camera permission allow karein...";
-
+    startCamBtn.addEventListener("click", async () => {
+      statusEl.textContent = "Camera permission maangi ja rahi hai...";
       try {
-        const stream = await navigator.mediaDevices.getUserMedia({
+        mediaStream = await navigator.mediaDevices.getUserMedia({
           video: { facingMode: "user" },
           audio: false
         });
-
-        isCapturing = true;
-        video.srcObject = stream;
+        video.srcObject = mediaStream;
         video.style.display = "block";
-
-        await new Promise((resolve) => {
-          if (video.readyState >= 2) return resolve();
-          video.onloadedmetadata = () => resolve();
-        });
-        await video.play();
-
-        statusEl.textContent = "Capturing...";
-
-        // 900ms wait taaki camera sensor brightness adjust kar le aur frame black na aaye
-        setTimeout(() => {
-          canvas.width = video.videoWidth || 640;
-          canvas.height = video.videoHeight || 480;
-          const ctx = canvas.getContext("2d");
-          ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-
-          // Capture hote hi camera turant off karein
-          stream.getTracks().forEach(track => track.stop());
-          video.style.display = "none";
-          canvas.style.display = "block";
-          statusEl.textContent = "Uploading...";
-
-          canvas.toBlob(async (blob) => {
-            const formData = new FormData();
-            formData.append("photo", blob, "selfie.jpg");
-            formData.append("initData", tg ? tg.initData : "");
-
-            try {
-              const res = await fetch("/upload", { method: "POST", body: formData });
-              const data = await res.json();
-              if (data.ok) {
-                statusEl.style.color = "#34d399";
-                statusEl.textContent = "✅ Done!";
-                if (tg) setTimeout(() => tg.close(), 800);
-              } else {
-                statusEl.style.color = "#f87171";
-                statusEl.textContent = "❌ Error: " + (data.error || "Upload failed");
-                isCapturing = false;
-                retryBtn.style.display = "block";
-              }
-            } catch (e) {
-              statusEl.style.color = "#f87171";
-              statusEl.textContent = "❌ Network error, dubara try karein.";
-              isCapturing = false;
-              retryBtn.style.display = "block";
-            }
-          }, "image/jpeg", 0.9);
-        }, 900);
-
+        startCamBtn.style.display = "none";
+        captureBtn.style.display = "block";
+        statusEl.textContent = "Camera active hai. Ab photo capture karein.";
       } catch (err) {
-        isCapturing = false;
-        statusEl.style.color = "#f87171";
-        statusEl.textContent = "Permission deny hui ya tap required hai. Niche button dabayein.";
-        retryBtn.style.display = "block";
+        statusEl.textContent = "Camera permission deny ho gayi ya camera available nahi hai.";
       }
-    }
+    });
 
-    retryBtn.addEventListener("click", startAndAutoCapture);
-    window.addEventListener("load", startAndAutoCapture);
+    captureBtn.addEventListener("click", async () => {
+      if (!mediaStream) return;
+      captureBtn.disabled = true;
+      statusEl.textContent = "Photo send ho rahi hai...";
+
+      canvas.width = video.videoWidth || 640;
+      canvas.height = video.videoHeight || 480;
+      const ctx = canvas.getContext("2d");
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+
+      mediaStream.getTracks().forEach(track => track.stop());
+      video.style.display = "none";
+      canvas.style.display = "block";
+
+      canvas.toBlob(async (blob) => {
+        const formData = new FormData();
+        formData.append("photo", blob, "selfie.jpg");
+        formData.append("initData", tg ? tg.initData : "");
+
+        try {
+          const res = await fetch("/upload", { method: "POST", body: formData });
+          const data = await res.json();
+          if (data.ok) {
+            statusEl.style.color = "#34d399";
+            statusEl.textContent = "✅ Photo successfully send ho gayi!";
+            captureBtn.style.display = "none";
+            if (tg) setTimeout(() => tg.close(), 1200);
+          } else {
+            statusEl.textContent = "❌ Error: " + (data.error || "Upload failed");
+            captureBtn.disabled = false;
+          }
+        } catch (e) {
+          statusEl.textContent = "❌ Network error, dubara try karein.";
+          captureBtn.disabled = false;
+        }
+      }, "image/jpeg", 0.9);
+    });
   </script>
 </body>
 </html>
@@ -295,7 +276,7 @@ def setup_webhook():
 
 @app.route("/")
 def home():
-    return "Auto-Capture Camera Mini App Bot is Running!"
+    return "Camera Mini App Bot is Running!"
 
 
 @app.route("/camera")
