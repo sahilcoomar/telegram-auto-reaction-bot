@@ -1,80 +1,103 @@
-import asyncio
+import os
 import random
-import aiohttp
+import logging
+from concurrent.futures import ThreadPoolExecutor
+import requests
+from flask import Flask, request, jsonify
 
-# Yahan apne 30 bots ke tokens paste karein
-BOT_TOKENS = [
-    "TOKEN_1",
-    "TOKEN_2",
-    "TOKEN_3",
-    # ... isi tarah total 30 tokens daalein
-]
+app = Flask(__name__)
+logging.basicConfig(level=logging.INFO)
 
-# Telegram ke valid default reaction emojis
+# Render Environment Variable se comma-separated 30 tokens load karein
+RAW_TOKENS = os.environ.get("BOT_TOKENS", "")
+BOT_TOKENS = [t.strip() for t in RAW_TOKENS.split(",") if t.strip()]
+
+if not BOT_TOKENS:
+    raise RuntimeError("BOT_TOKENS environment variable missing or empty!")
+
+MAIN_TOKEN = BOT_TOKENS[0]
+SECRET = os.environ["WEBHOOK_SECRET"]
+WEBHOOK_URL = os.environ["RENDER_EXTERNAL_URL"].rstrip("/") + "/webhook"
+
 EMOJIS = [
-    "👍", "❤️", "🔥", "🥰", "👏", "😁", "🤔", "🤯", "😱", "🎉",
-    "🤩", "🙏", "👌", "🕊", "😍", "❤️‍🔥", "💯", "🤣", "⚡", "🏆",
-    "🍓", "🍾", "😈", "🤓", "👻", "👀", "😇", "🤝", "🤗", "🫡",
-    "🤪", "🗿", "🆒", "💘", "🦄", "😘", "😎", "👾"
+    "👍", "❤️", "🔥", "🥰", "👏",
+    "😁", "🤔", "🤯", "😱", "🎉",
+    "🤩", "🙏", "👌", "🕊", "💯",
+    "🤣", "😍", "⚡", "💔", "😢",
+    "💋", "😘", "🌚", "🍓", "🏆",
+    "💩", "🤡", "👻", "🐳", "❤️‍🔥"
 ]
 
-async def send_reaction(session, token, chat_id, message_id):
-    # Chhota random delay taaki reactions natural lagein aur rate-limit na aaye
-    await asyncio.sleep(random.uniform(0.1, 1.5))
-    
-    url = f"https://api.telegram.org/bot{token}/setMessageReaction"
+executor = ThreadPoolExecutor(max_workers=30)
+
+def telegram_request(token, method, data):
+    try:
+        r = requests.post(
+            f"https://api.telegram.org/bot{token}/{method}",
+            json=data,
+            timeout=10
+        )
+        result = r.json()
+        if not result.get("ok"):
+            logging.warning("%s failed (%s...): %s", method, token[:10], result)
+        return result
+    except Exception:
+        logging.exception("Telegram API error (%s...)", token[:10])
+        return {}
+
+def react_with_bot(token, chat_id, message_id):
     emoji = random.choice(EMOJIS)
-    payload = {
+    telegram_request(token, "setMessageReaction", {
         "chat_id": chat_id,
         "message_id": message_id,
-        "reaction": [{"type": "emoji", "emoji": emoji}]
-    }
-    
-    try:
-        async with session.post(url, json=payload) as resp:
-            data = await resp.json()
-            if not data.get("ok"):
-                print(f"Error ({token[:10]}...): {data.get('description')}")
-    except Exception as e:
-        print(f"Request failed ({token[:10]}...): {e}")
+        "reaction": [{"type": "emoji", "emoji": emoji}],
+        "is_big": False
+    })
 
-async def trigger_all_reactions(session, chat_id, message_id):
-    tasks = [
-        send_reaction(session, token, chat_id, message_id)
+def setup_webhook():
+    # Webhook sirf Main Bot (1st token) par set hoga
+    res = telegram_request(MAIN_TOKEN, "setWebhook", {
+        "url": WEBHOOK_URL,
+        "secret_token": SECRET,
+        "allowed_updates": ["message", "channel_post"]
+    })
+    logging.info("Webhook setup: %s", res)
+
+@app.route("/")
+def home():
+    return f"Bot is running with {len(BOT_TOKENS)} bots!"
+
+@app.route("/webhook", methods=["POST"])
+def webhook():
+    if request.headers.get("X-Telegram-Bot-Api-Secret-Token") != SECRET:
+        return jsonify({"ok": False}), 403
+
+    update = request.json or {}
+    post = update.get("channel_post") or update.get("message")
+
+    if not post:
+        return jsonify({"ok": True})
+
+    chat_id = post["chat"]["id"]
+    text = post.get("text", "")
+
+    if text.startswith("/start"):
+        telegram_request(MAIN_TOKEN, "sendMessage", {
+            "chat_id": chat_id,
+            "text": f"Bot is active! 🔥 ({len(BOT_TOKENS)} bots connected)"
+        })
+        return jsonify({"ok": True})
+
+    message_id = post["message_id"]
+
+    # Sabhi 30 bots ek saath parallel mein react karenge
+    futures = [
+        executor.submit(react_with_bot, token, chat_id, message_id)
         for token in BOT_TOKENS
     ]
-    await asyncio.gather(*tasks)
-    print(f"Done: {len(BOT_TOKENS)} reactions sent on message {message_id}")
+    for f in futures:
+        f.result()
 
-async def main():
-    main_token = BOT_TOKENS[0]
-    offset = 0
-    print("Auto-Reaction Multi-Bot chalu ho gaya hai...")
+    return jsonify({"ok": True})
 
-    async with aiohttp.ClientSession() as session:
-        while True:
-            url = f"https://api.telegram.org/bot{main_token}/getUpdates"
-            params = {
-                "offset": offset,
-                "timeout": 30,
-                "allowed_updates": ["message", "channel_post"]
-            }
-            try:
-                async with session.get(url, params=params) as resp:
-                    data = await resp.json()
-                    for update in data.get("result", []):
-                        offset = update["update_id"] + 1
-                        
-                        # Channel post ya Group message dono handle karega
-                        post = update.get("channel_post") or update.get("message")
-                        if post:
-                            chat_id = post["chat"]["id"]
-                            msg_id = post["message_id"]
-                            asyncio.create_task(trigger_all_reactions(session, chat_id, msg_id))
-            except Exception as e:
-                print(f"Polling error: {e}")
-                await asyncio.sleep(3)
-
-if __name__ == "__main__":
-    asyncio.run(main())
-    
+setup_webhook()
