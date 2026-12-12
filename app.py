@@ -9,7 +9,7 @@ app = Flask(__name__)
 
 TOKEN = os.environ["BOT_TOKEN"]
 SECRET = os.environ["WEBHOOK_SECRET"]
-WEBHOOK_URL = os.environ["WEBHOOK_URL"].rstrip("/") + "/webhook"
+WEBHOOK_URL = os.environ["RENDER_EXTERNAL_URL"].rstrip("/") + "/webhook"
 
 API = f"https://api.telegram.org/bot{TOKEN}"
 
