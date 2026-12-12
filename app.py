@@ -1,87 +1,80 @@
-
-import os
+import asyncio
 import random
-import logging
-import requests
-from flask import Flask, request, jsonify
+import aiohttp
 
-app = Flask(__name__)
-logging.basicConfig(level=logging.INFO)
-
-TOKEN = os.environ["BOT_TOKEN"]
-SECRET = os.environ["WEBHOOK_SECRET"]
-WEBHOOK_URL = os.environ["RENDER_EXTERNAL_URL"].rstrip("/") + "/webhook"
-
-API = f"https://api.telegram.org/bot{TOKEN}"
-
-EMOJIS = [
-    "👍", "❤️", "🔥", "🥰", "👏",
-    "😁", "🤔", "🤯", "😱", "🎉",
-    "🤩", "🙏", "👌", "🕊", "💯",
-    "🤣", "😍", "⚡", "💔", "😢",
-    "💋", "😘", "🌚", "🍓", "🏆",
-    "💩", "🤡", "👻", "🐳", "❤️‍🔥"
+# Yahan apne 30 bots ke tokens paste karein
+BOT_TOKENS = [
+    "TOKEN_1",
+    "TOKEN_2",
+    "TOKEN_3",
+    # ... isi tarah total 30 tokens daalein
 ]
 
-def telegram_request(method, data):
+# Telegram ke valid default reaction emojis
+EMOJIS = [
+    "👍", "❤️", "🔥", "🥰", "👏", "😁", "🤔", "🤯", "😱", "🎉",
+    "🤩", "🙏", "👌", "🕊", "😍", "❤️‍🔥", "💯", "🤣", "⚡", "🏆",
+    "🍓", "🍾", "😈", "🤓", "👻", "👀", "😇", "🤝", "🤗", "🫡",
+    "🤪", "🗿", "🆒", "💘", "🦄", "😘", "😎", "👾"
+]
+
+async def send_reaction(session, token, chat_id, message_id):
+    # Chhota random delay taaki reactions natural lagein aur rate-limit na aaye
+    await asyncio.sleep(random.uniform(0.1, 1.5))
+    
+    url = f"https://api.telegram.org/bot{token}/setMessageReaction"
+    emoji = random.choice(EMOJIS)
+    payload = {
+        "chat_id": chat_id,
+        "message_id": message_id,
+        "reaction": [{"type": "emoji", "emoji": emoji}]
+    }
+    
     try:
-        r = requests.post(
-            f"{API}/{method}",
-            json=data,
-            timeout=15
-        )
-        result = r.json()
-        logging.info("%s: %s", method, result)
-        return result
-    except Exception:
-        logging.exception("Telegram API error")
-        return {}
+        async with session.post(url, json=payload) as resp:
+            data = await resp.json()
+            if not data.get("ok"):
+                print(f"Error ({token[:10]}...): {data.get('description')}")
+    except Exception as e:
+        print(f"Request failed ({token[:10]}...): {e}")
 
-def setup_webhook():
-    telegram_request("setWebhook", {
-        "url": WEBHOOK_URL,
-        "secret_token": SECRET,
-        "allowed_updates": ["message", "channel_post"]
-    })
+async def trigger_all_reactions(session, chat_id, message_id):
+    tasks = [
+        send_reaction(session, token, chat_id, message_id)
+        for token in BOT_TOKENS
+    ]
+    await asyncio.gather(*tasks)
+    print(f"Done: {len(BOT_TOKENS)} reactions sent on message {message_id}")
 
-@app.route("/")
-def home():
-    return "Bot is running!"
+async def main():
+    main_token = BOT_TOKENS[0]
+    offset = 0
+    print("Auto-Reaction Multi-Bot chalu ho gaya hai...")
 
-@app.route("/webhook", methods=["POST"])
-def webhook():
-    if request.headers.get("X-Telegram-Bot-Api-Secret-Token") != SECRET:
-        return jsonify({"ok": False}), 403
+    async with aiohttp.ClientSession() as session:
+        while True:
+            url = f"https://api.telegram.org/bot{main_token}/getUpdates"
+            params = {
+                "offset": offset,
+                "timeout": 30,
+                "allowed_updates": ["message", "channel_post"]
+            }
+            try:
+                async with session.get(url, params=params) as resp:
+                    data = await resp.json()
+                    for update in data.get("result", []):
+                        offset = update["update_id"] + 1
+                        
+                        # Channel post ya Group message dono handle karega
+                        post = update.get("channel_post") or update.get("message")
+                        if post:
+                            chat_id = post["chat"]["id"]
+                            msg_id = post["message_id"]
+                            asyncio.create_task(trigger_all_reactions(session, chat_id, msg_id))
+            except Exception as e:
+                print(f"Polling error: {e}")
+                await asyncio.sleep(3)
 
-    update = request.json or {}
-
-    post = update.get("channel_post") or update.get("message")
-
-    if not post:
-        return jsonify({"ok": True})
-
-    text = post.get("text", "")
-
-    if text.startswith("/start"):
-        telegram_request("sendMessage", {
-            "chat_id": post["chat"]["id"],
-            "text": "Bot is active! 🔥"
-        })
-        return jsonify({"ok": True})
-
-    chat_id = post["chat"]["id"]
-    message_id = post["message_id"]
-
-    selected = random.sample(EMOJIS, 11)
-
-    for emoji in selected:
-        telegram_request("setMessageReaction", {
-            "chat_id": chat_id,
-            "message_id": message_id,
-            "reaction": [{"type": "emoji", "emoji": emoji}],
-            "is_big": False
-        })
-
-    return jsonify({"ok": True})
-
-setup_webhook()
+if __name__ == "__main__":
+    asyncio.run(main())
+    
